@@ -1,0 +1,58 @@
+# Configura el sistema que construye y empaqueta el proyecto.
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# Metadatos y dependencias principales del paquete.
+[project]
+name = "wtm-back"
+version = "0.1.0"
+description = "Asistente IA para WhatsApp: gestión de citas (SaaS multi-negocio)"
+# Requiere Python 3.12 o una versión posterior compatible.
+requires-python = ">=3.12"
+dependencies = [
+    # HTTP / API
+    "fastapi==0.163.0",
+    "uvicorn[standard]==0.54.0",
+    "httpx==0.28.1",
+    # Base de datos
+    "sqlalchemy[asyncio]==2.1.8",
+    "asyncpg==0.32.0",
+    "alembic==1.20.1",
+    # Configuración
+    "pydantic==2.14.3",
+    "pydantic-settings==2.16.3",
+    # Cola
+    "arq==0.28.0",
+    "redis==5.2.1",
+]
+
+# Herramientas adicionales que se instalan para desarrollo y pruebas.
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "ruff==0.17.5",
+]
+
+# Indica a Hatch dónde se encuentra el código fuente del paquete.
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+# Configuración de Pytest: define las pruebas y su comportamiento asíncrono.
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+# Configuración general de Ruff.
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+# Reglas activadas y reglas específicas que se excluyen.
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+# FastAPI usa Depends()/Query() en los valores por defecto de forma idiomática.
+ignore = ["B008"]

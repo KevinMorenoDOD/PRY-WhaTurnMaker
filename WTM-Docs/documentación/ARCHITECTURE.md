@@ -1,11 +1,11 @@
-# ARCHITECTURE.md — Asistente IA para WhatsApp (gestión de citas)
+# ARCHITECTURE.md — Arquitectura del sistema
 
-**Versión:** 3.0
-**Alcance:** SaaS multi-negocio para **cualquier negocio que agende citas** (la primera vertical son barberías).
-**Stack:** Evolution API (WhatsApp) · FastAPI · PostgreSQL · Redis · ARQ (cola) · Caddy · LLM vía OpenRouter/API directa.
+**Versión:** 4.0
+**Alcance:** cómo está construido el sistema: topología, módulos, puertos, datos, flujos y despliegue.
+**Stack:** Evolution API (WhatsApp) · FastAPI · PostgreSQL · Redis · ARQ · Caddy · LLM vía OpenRouter o API directa.
 
-> Documentos relacionados: `DESIGN.md` (decisiones y reglas), `PLAN.md` (planes comerciales), `Legal.md` (aspectos legales), `../README.md` (puesta en marcha).
-> Lo que está **diferido a propósito** se lista en la sección 11.
+> Documentos relacionados: `DESIGN.md` (decisiones y reglas), `PLAN.md` (plan de implementación), `NEGOCIO.md` (modelo de servicio), `Legal.md` (aspectos legales).
+> Lo que está **diferido a propósito** se lista en la sección 15.
 
 ---
 
@@ -13,7 +13,7 @@
 
 ```mermaid
 graph TD
-    Client[Cliente de WhatsApp] <--> EvoAPI[Evolution API<br/>1 instancia por negocio]
+    Client[Cliente de WhatsApp] <--> EvoAPI[Evolution API<br/>1 instancia por tenant]
 
     subgraph VPS / WSL (Docker)
         Caddy[Caddy - HTTPS]
@@ -30,7 +30,7 @@ graph TD
     end
 
     Worker <-->|API Key| LLM[OpenRouter / OpenAI / Anthropic]
-    Worker -.->|opcional| TG[Telegram - consola del dueño]
+    Worker -.->|opcional| TG[Telegram - consola del operador]
     Worker -.->|módulo listo, no desplegado| CW[Chatwoot]
 ```
 
@@ -38,7 +38,7 @@ graph TD
 
 | Componente | Responsabilidad |
 |---|---|
-| **Evolution API** | Un solo despliegue con **una instancia por negocio** (cada una es una sesión de WhatsApp con su número). Entrega webhooks y envía mensajes. |
+| **Evolution API** | Un solo despliegue con **una instancia por tenant** (cada una es una sesión de WhatsApp con su número). Entrega webhooks y envía mensajes. |
 | **Backend FastAPI** | Recibe webhooks (los valida, filtra y guarda), expone la administración y encola trabajos. No ejecuta el LLM dentro de la petición. |
 | **Worker ARQ** | Procesa conversaciones, llama al LLM, programa y envía respuestas, recordatorios y mantenimiento. Mismo código que el backend, otro proceso. |
 | **PostgreSQL** | Una instancia, dos bases: `evolution` (la gestiona Evolution) y `app` (datos del negocio). |
@@ -46,7 +46,7 @@ graph TD
 | **Redis (Evolution)** | Caché de Evolution. Puede expulsar claves. **Separado** del de la cola. |
 | **Caddy** | Único punto expuesto (80/443), HTTPS automático. |
 | **LLM** | Acceso por OpenRouter durante pruebas; proveedor final por definir antes de producción. |
-| **Telegram (opcional)** | Consola del dueño: avisos y revisión de citas/configuración. Activable por negocio. |
+| **Telegram (opcional)** | Consola del operador: avisos de traspaso. Activable por tenant. |
 | **Chatwoot** | Se deja una interfaz `HumanConsole` lista; **no se despliega**. |
 | **n8n** | Opcional y fuera del flujo crítico. |
 
@@ -56,75 +56,244 @@ graph TD
 
 ## 2. Multi-tenant: cómo se identifica el negocio
 
-| Canal | Cómo se resuelve el negocio |
+| Canal | Cómo se resuelve el tenant |
 |---|---|
-| Evolution (QR) | El webhook de cada instancia apunta a `POST /webhook/{instance}`. El backend busca `businesses.instance_name`. Además valida que el nombre de instancia del payload coincida con el de la URL y usa un secreto por negocio. |
+| Evolution (QR) | El webhook de cada instancia apunta a `POST /webhook/{instance}`. El backend busca `businesses.instance_name`. Además valida que el nombre de instancia del payload coincida con el de la URL y usa un secreto por tenant. |
 | API oficial (Cloud API) | Se usa el `phone_number_id` del payload, guardado en `businesses.channel_config`. |
 | Coexistencia (Cloud API + app Business) | Igual que la API oficial; los mensajes enviados desde la app llegan como *echoes* y se tratan como mensajes del humano. |
 
-**Llave estable:** `businesses.id`, con `phone_number` como identificador natural **único**. El `instance_name` es un atributo editable (si se recrea la sesión, el negocio y sus datos siguen intactos). Servicios, recursos, citas, respaldos y configuración se asocian a `business_id`/número, **nunca a la sesión**.
+**Llave estable:** `businesses.id`, con `phone_number` como identificador natural **único**. El `instance_name` es un atributo editable (si se recrea la sesión, el tenant y sus datos siguen intactos). Servicios, recursos, citas, respaldos y configuración se asocian a `business_id`/número, **nunca a la sesión**.
 
-Refuerzos: toda consulta filtra por `business_id` (repositorios obligan el parámetro), pruebas automáticas de aislamiento y, opcionalmente, *Row Level Security* en Postgres.
-
----
-
-## 3. Estructura del backend
-
-```
-src/
-├── config/
-│   ├── settings.py            # variables de entorno
-│   ├── database.py            # SQLAlchemy async
-│   └── llm_config.py          # cliente LLM (principal y de respaldo)
-│
-├── api/
-│   ├── webhook.py             # POST /webhook/{instance}
-│   └── admin.py               # negocios, servicios, excepciones, pausa, métricas
-│
-├── channels/                  # abstracción del canal
-│   ├── base.py                # parse_incoming / send_message / set_presence
-│   ├── evolution.py           # Evolution API (QR)
-│   └── cloud_api.py           # WhatsApp Cloud API (stub hasta Fase 4)
-│
-├── consoles/                  # consolas del humano (varias pueden estar activas)
-│   ├── base.py                # interfaz HumanConsole: notify() / receive_reply()
-│   ├── whatsapp_app.py        # el dueño responde desde la app (fromMe / echoes)
-│   ├── telegram.py            # opcional por negocio
-│   └── chatwoot.py            # módulo listo, desactivado
-│
-├── workers/
-│   ├── settings.py            # WorkerSettings de ARQ (funciones y cron)
-│   ├── process_conversation.py
-│   ├── send_reply.py
-│   ├── notify_owner.py
-│   ├── summarize_customer.py
-│   └── cron.py                # recordatorios, recuperación, retención, respaldos
-│
-├── services/
-│   ├── message_pipeline.py    # filtrado, idempotencia, chequeos previos
-│   ├── context_builder.py     # prompt activo + ejemplos de voz + resumen + historial
-│   ├── llm_service.py         # tool calling, reintentos, fallback, registro de uso
-│   ├── booking_service.py     # huecos, reservas provisionales, citas
-│   ├── reminder_service.py
-│   ├── stt_service.py         # notas de voz (complemento)
-│   ├── settings_service.py    # configuración efectiva = plan + negocio
-│   └── usage_service.py       # topes y consumo
-│
-├── repositories/              # acceso a datos (siempre con business_id)
-├── models/                    # entidades y esquemas Pydantic
-└── migrations/                # Alembic
-```
-
-Regla de dependencias: `api/workers → services → repositories → models`. Los servicios hablan con `channels/` y `consoles/` solo por sus interfaces.
+Refuerzos: toda consulta filtra por `business_id` (los repositorios obligan el parámetro), pruebas automáticas de aislamiento y, opcionalmente, *Row Level Security* en Postgres.
 
 ---
 
-## 4. Configuración por capas
+## 3. Arquitectura de la aplicación
 
-La configuración efectiva de un negocio se calcula así y se valida con Pydantic (con caché corta):
+**Es un monolito modular.** Un solo repositorio, una sola base `app`, un solo release. Se despliega como **dos procesos con la misma imagen**:
+
+```mermaid
+graph LR
+    subgraph "Una imagen, un código"
+        SRC["src/"]
+    end
+    SRC --> B["backend<br/>uvicorn src.main:app"]
+    SRC --> W["worker<br/>arq src.workers.settings.WorkerSettings"]
+    B --> PG[(PostgreSQL app)]
+    W --> PG
+    B --> RQ[(Redis cola)]
+    W --> RQ
+```
+
+| Decisión | Motivo |
+|---|---|
+| Un solo código para backend y worker | Evita duplicar modelos, configuración y lógica. |
+| Dos procesos | El webhook responde rápido; el trabajo pesado (LLM, envíos, cron) va al worker. |
+| Un solo Postgres `app` | Transacciones simples y restricciones avanzadas; el aislamiento es por `business_id`. |
+| Sin microservicios | El dominio es pequeño y cambiante; la complejidad operativa no se justifica. |
+| Módulos con puertos | Permite separar responsabilidades sin pagar el costo de una red. |
+
+**Escalado:** se pueden levantar más workers (`docker compose up --scale worker=N`) sin cambiar código, porque la cola y el lock viven en Redis y el estado en Postgres.
+
+---
+
+## 4. Estructura de módulos
+
+```
+WTM-Back/
+├── src/
+│   ├── main.py                     # entrypoint FastAPI
+│   ├── composition.py              # contenedor: repos, adaptadores y casos de uso
+│   ├── api/                        # composición HTTP (fino)
+│   │   ├── router.py
+│   │   ├── webhook.py              # POST /webhook/{instance}
+│   │   ├── admin.py                # /admin/*
+│   │   └── health.py
+│   ├── workers/                    # composición de jobs (fino)
+│   │   ├── settings.py             # WorkerSettings de ARQ
+│   │   ├── jobs.py                 # funciones que delegan en casos de uso
+│   │   └── cron.py
+│   ├── modules/
+│   │   ├── tenancy/                # planes, negocios, settings, addons
+│   │   ├── catalog/                # servicios, recursos, reglas, excepciones
+│   │   ├── booking/                # citas, holds, huecos, recordatorios
+│   │   ├── conversations/          # customers, messages, outbound, prompts, handoff, LLM
+│   │   └── metering/               # consumo de LLM/STT y topes
+│   ├── integrations/               # adaptadores de salida externos
+│   │   ├── channels/               # evolution, cloud_api, fake
+│   │   ├── consoles/               # whatsapp_app, telegram, chatwoot
+│   │   ├── llm/                    # cliente y OpenRouter
+│   │   └── stt/                    # transcripción
+│   ├── shared/                     # solo transversal real
+│   │   ├── config/                 # settings, logging
+│   │   ├── db/                     # engine, unit of work, base, metadata
+│   │   ├── security/               # secreto de webhook, admin token
+│   │   ├── queue/                  # pool ARQ, enqueue
+│   │   ├── audit/                  # audit_log
+│   │   └── domain/                 # errores, clock, ids, tenant context
+│   └── migrations/                 # una sola historia Alembic
+├── scripts/
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   └── e2e/
+└── Dockerfile
+```
+
+### Forma interna de cada módulo
+
+```
+modules/booking/
+├── __init__.py            # contrato público del módulo
+├── api.py                 # fachada para otros módulos (opcional)
+├── domain/
+│   ├── model.py           # entidades y value objects puros
+│   ├── rules.py           # reglas de negocio sin framework
+│   └── errors.py          # excepciones propias del módulo
+├── application/
+│   ├── ports.py           # Protocol: repositorios y gateways
+│   ├── use_cases.py       # casos de uso (o un archivo por caso)
+│   └── dto.py             # entrada/salida de los casos de uso
+├── infrastructure/
+│   ├── models.py          # tablas SQLAlchemy del módulo
+│   └── repositories.py    # implementa ports.py
+└── interfaces/
+    └── http.py            # router FastAPI, montado desde api/router.py
+```
+
+### Responsabilidad y propiedad de datos
+
+| Módulo | Responsabilidad | Tablas que posee |
+|---|---|---|
+| `tenancy` | Identidad del tenant, configuración efectiva, plan y estado. | `plans`, `businesses`, `business_settings`, `business_addons` |
+| `catalog` | Qué vende el negocio y cuándo trabaja. Datos editables; el LLM solo lee. | `services`, `resources`, `resource_services`, `availability_rules`, `schedule_exceptions` |
+| `booking` | Huecos, reservas provisionales, citas, cancelación, reagendamiento y recordatorios. | `appointments` |
+| `conversations` | Pipeline del mensaje, contexto, LLM, bandejas, traspaso, resumen y prompts. | `customers`, `messages`, `outbound_messages`, `handoffs`, `prompt_versions` |
+| `metering` | Medición de consumo y consulta de topes. No decide comportamiento. | `llm_usage` |
+| `shared` | Infraestructura transversal y auditoría. | `audit_log` |
+| `integrations` | Traducción a sistemas externos. Sin reglas de negocio. | Ninguna |
+
+**Una tabla tiene un solo dueño.** Si otro módulo necesita sus datos, pasa por el caso de uso o el puerto del dueño, nunca por su repositorio.
+
+### Dependencias entre módulos
+
+```mermaid
+graph LR
+    API["api/"] --> TEN[tenancy]
+    API --> CAT[catalog]
+    API --> BOOK[booking]
+    API --> CONV[conversations]
+    API --> MET[metering]
+    WRK["workers/"] --> CONV
+    WRK --> BOOK
+    CONV --> BOOK
+    CONV --> MET
+    CONV --> TEN
+    BOOK -.->|CatalogReader| CAT
+    CONV -.->|puertos| INT["integrations/"]
+    SH["shared/"] -.->|transversal| API
+```
+
+- `conversations` orquesta; no calcula huecos.
+- `booking` decide la agenda; no envía mensajes.
+- `catalog` entrega datos; no conoce citas.
+- `metering` mide; no bloquea por sí mismo.
+- `integrations` implementa puertos; no importa módulos.
+
+---
+
+## 5. Puertos y adaptadores
+
+Los puertos se declaran con `typing.Protocol` en el módulo que los **consume**. El adaptador vive en `integrations/` o en la infraestructura del propio módulo.
+
+```python
+# modules/conversations/application/ports.py
+from typing import Protocol
+
+class MessageSender(Protocol):
+    async def send_text(self, business_id: str, phone: str, text: str) -> str: ...
+    async def set_presence(self, business_id: str, phone: str, state: str) -> None: ...
+```
+
+```python
+# integrations/channels/evolution.py
+class EvolutionChannel:
+    async def send_text(self, business_id: str, phone: str, text: str) -> str:
+        ...
+```
+
+| Puerto | Consumidor | Adaptadores |
+|---|---|---|
+| `MessageSender` | `conversations` | `integrations/channels/evolution.py`, `fake.py` |
+| `OwnerNotifier` | `conversations` (handoff) | `integrations/consoles/whatsapp_app.py`, `telegram.py` |
+| `LlmClient` | `conversations` | `integrations/llm/openrouter.py` |
+| `Transcriber` | `conversations` (voz) | `integrations/stt/` |
+| `CatalogReader` | `booking` | fachada de `catalog` |
+| `BusinessPolicy` | `conversations` | fachada de `tenancy` |
+| `UsageRecorder` | `conversations` | fachada de `metering` |
+| `*Repository` | cada módulo | `modules/*/infrastructure/repositories.py` |
+
+**Regla:** el puerto describe lo que el consumidor necesita, no lo que el proveedor ofrece. Por eso `conversations` define `MessageSender` con dos métodos y no una interfaz gigante de canal.
+
+---
+
+## 6. Reglas de dependencia
+
+1. **Dirección:** `api/workers → modules/*/application → modules/*/domain`. La infraestructura implementa los puertos; nada hacia adentro importa infraestructura, SQLAlchemy ni FastAPI.
+2. **Sin imports cruzados internos:** un módulo consume a otro solo por su fachada pública (`modules/<otro>/api.py`) o por un `Protocol` que el consumidor declara e inyecta en composición.
+3. **`shared` no importa módulos.** Si lo hiciera, se rompe la dirección.
+4. **`integrations` no importa módulos.** Implementa los puertos de forma estructural.
+5. **Composición explícita:** `src/composition.py` construye repositorios, adaptadores y casos de uso. `api/deps.py` y `workers/settings.py` lo consumen.
+6. **Transacción = caso de uso.** El `UnitOfWork` se abre en el caso de uso, no en el repositorio.
+7. **`business_id` obligatorio** en toda firma de repositorio. No hay contexto global mutable.
+8. **Postgres primero, cola después.** El webhook persiste y luego encola; nunca llama al LLM.
+9. **El LLM solo actúa por herramientas** con parámetros validados; el `customer_id` lo inyecta el backend.
+10. **Los efectos secundarios no bloquean el flujo crítico:** notificaciones, resumen y medición pueden ir por cola; la agenda y el envío son síncronos.
+
+### Flujo de una llamada entre módulos
+
+```mermaid
+sequenceDiagram
+    participant W as Worker
+    participant C as conversations
+    participant B as booking
+    participant K as catalog
+    W->>C: process_conversation(customer_id)
+    C->>C: contexto + LLM
+    C->>B: check_availability(service, fecha)
+    B->>K: reglas y excepciones (CatalogReader)
+    K-->>B: datos
+    B-->>C: huecos
+    C->>B: hold_slot(...)
+    B-->>C: hold_id
+    C->>B: book_appointment(hold_id)
+    B-->>C: cita confirmada
+    C->>C: outbound + send_reply
+```
+
+---
+
+## 7. Configuración efectiva
+
+La configuración de un tenant se calcula así y se valida con Pydantic (con caché corta):
 
 ```
 defaults del código  ←  plans.features  ←  business_settings.config
+```
+
+**Etapa actual:** existe un único plan `base` con todas las funciones habilitadas, sin precio y sin topes. `businesses.plan_id` apunta a `base`. La cadena ya soporta más planes; introducirlos es un cambio de datos, no de código.
+
+Ejemplo de `plans.features` del plan `base`:
+
+```json
+{
+  "channel": { "type": "evolution_qr" },
+  "voice_transcription": true,
+  "reminders": { "enabled": true, "max_offsets": 2 },
+  "handoff": { "consoles_allowed": ["whatsapp_app", "telegram"] },
+  "summary": true,
+  "reply_delay": { "mode": "human_like" }
+}
 ```
 
 Ejemplo de `business_settings.config` (JSON):
@@ -145,7 +314,7 @@ Ejemplo de `business_settings.config` (JSON):
     "pause_hours": 12,
     "consoles": {
       "whatsapp_app": { "enabled": true },
-      "telegram":     { "enabled": true, "chat_id": null, "can_reply": true },
+      "telegram":     { "enabled": true, "chat_id": null, "can_reply": false },
       "chatwoot":     { "enabled": false }
     }
   },
@@ -155,29 +324,29 @@ Ejemplo de `business_settings.config` (JSON):
 }
 ```
 
-Esto cubre los casos de un celular con dos números, integración única o varias consolas activas a la vez: cada una se enciende o apaga aquí.
-
 ---
 
-## 5. Esquema PostgreSQL (base `app`)
+## 8. Modelo de datos (base `app`)
 
 Todos los timestamps son `timestamptz` (UTC). La zona horaria vive en `businesses.timezone`. Los cambios de esquema se hacen solo con Alembic.
+
+> Representación interactiva: [`../diagramas/modelo-datos.html`](../diagramas/modelo-datos.html).
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- ───────── Planes y negocios ─────────
+-- ───────── Tenancy: plan, negocio y configuración ─────────
 CREATE TABLE plans (
-    id                       text PRIMARY KEY,           -- 'basic' | 'pro' | 'premium'
+    id                       text PRIMARY KEY,           -- 'base' (etapa actual)
     name                     text NOT NULL,
-    price_usd                numeric(8,2) NOT NULL,
+    price_usd                numeric(8,2),               -- NULL = sin cobro
     llm_model                text NOT NULL,
-    llm_fallback_model       text,                        -- implementado, apagado por ahora
+    llm_fallback_model       text,                       -- implementado, apagado por ahora
     channel_type             text NOT NULL CHECK (channel_type IN ('evolution_qr','cloud_api')),
-    max_conversations_month  int,
-    max_llm_cost_usd_month   numeric(8,2),
-    max_resources            int,
+    max_conversations_month  int,                        -- NULL = sin tope
+    max_llm_cost_usd_month   numeric(8,2),               -- NULL = sin tope
+    max_resources            int,                        -- NULL = sin tope
     features                 jsonb NOT NULL DEFAULT '{}',
     created_at               timestamptz NOT NULL DEFAULT now()
 );
@@ -189,7 +358,7 @@ CREATE TABLE businesses (
     phone_number     text NOT NULL UNIQUE,               -- llave natural estable
     instance_name    text UNIQUE,                        -- sesión de Evolution (editable)
     timezone         text NOT NULL DEFAULT 'America/Bogota',
-    plan_id          text REFERENCES plans(id),
+    plan_id          text REFERENCES plans(id),          -- en la práctica: 'base'
     channel_type     text NOT NULL DEFAULT 'evolution_qr'
                      CHECK (channel_type IN ('evolution_qr','cloud_api')),
     channel_config   jsonb,                              -- secretos cifrados / phone_number_id
@@ -230,7 +399,7 @@ CREATE UNIQUE INDEX ux_prompt_active ON prompt_versions
     (COALESCE(business_id, '00000000-0000-0000-0000-000000000000'::uuid), kind)
     WHERE is_active;
 
--- ───────── Catálogo y agenda (editables por cada negocio) ─────────
+-- ───────── Catálogo y agenda (editables por cada tenant) ─────────
 CREATE TABLE services (
     id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     business_id   uuid NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
@@ -244,7 +413,7 @@ CREATE TABLE services (
     sort_order    int NOT NULL DEFAULT 0
 );
 
-CREATE TABLE resources (                      -- barbero, profesional, sala, puesto...
+CREATE TABLE resources (                      -- profesional, sala, puesto, equipo...
     id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     business_id  uuid NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
     name         text NOT NULL,
@@ -391,64 +560,79 @@ CREATE TABLE audit_log (
 );
 ```
 
-**Notas de diseño del esquema**
+### Notas de diseño del esquema
+
 - **Doble reserva:** la restricción `EXCLUDE` es **por recurso** (no por negocio). Cubre `held` y `confirmed`.
-- **Reservas provisionales:** Postgres no permite usar `now()` en la restricción, por lo que un cron marca `held → expired` al vencer `hold_expires_at`, y `booking_service` expira las reservas vencidas del recurso dentro de la misma transacción antes de intentar reservar.
+- **Reservas provisionales:** Postgres no permite usar `now()` en la restricción, por lo que un cron marca `held → expired` al vencer `hold_expires_at`, y `booking` expira las reservas vencidas del recurso dentro de la misma transacción antes de intentar reservar.
 - Para negocios con un solo profesional, se crea un único recurso implícito.
-- `services`, `resources`, `availability_rules` y `schedule_exceptions` se editan desde el panel/Telegram del negocio; el LLM solo los **lee**.
+- `services`, `resources`, `availability_rules` y `schedule_exceptions` se editan desde la administración; el LLM solo los **lee**.
+- **Plan único:** se siembra una fila `base` con `price_usd = NULL`, topes `NULL` y `features` con WhatsApp y voz habilitados. El esquema ya soporta varios planes sin cambios estructurales.
+- **Voz:** habilitada por el plan `base`; `business_addons` queda para granularidad futura.
 
 ---
 
-## 6. Flujo del mensaje (extremo a extremo)
+## 9. Flujo del mensaje (extremo a extremo)
 
 ```mermaid
 sequenceDiagram
     participant C as Cliente
     participant E as Evolution API
-    participant A as Backend (webhook)
+    participant A as api/webhook
+    participant T as tenancy
     participant DB as PostgreSQL
     participant Q as Redis/ARQ
-    participant W as Worker
+    participant W as conversations (worker)
     participant L as LLM
+    participant B as booking
+    participant K as catalog
+    participant M as metering
 
     C->>E: mensaje
     E->>A: webhook
-    A->>A: valida secreto, filtra, deduplica
+    A->>T: resolver tenant y validar secreto
+    A->>A: filtrar y deduplicar
     A->>DB: INSERT messages (processed_at = NULL)
-    A->>Q: encola process_conversation (diferido: debounce)
+    A->>Q: encola process_conversation (debounce)
     A-->>E: 200 OK
     Q->>W: process_conversation(customer)
+    W->>T: estado y límites
+    W->>M: check_quota
     W->>DB: lock por cliente, lee mensajes pendientes
-    W->>W: chequeos: estado, topes, pausa, tipo de mensaje
+    W->>W: chequeos: pausa, tipo de mensaje, antigüedad
     W->>L: contexto + herramientas
     L-->>W: tool calls / respuesta
-    W->>DB: booking_service (huecos, reserva, cita)
-    W->>DB: INSERT outbound_messages (scheduled_at = ahora + retraso)
+    W->>B: check_availability / hold / book
+    B->>K: reglas y excepciones (puerto)
+    K-->>B: datos
+    B-->>W: resultado
+    W->>DB: INSERT outbound_messages (scheduled_at)
     W->>Q: encola send_reply (run_at)
     Q->>W: send_reply
     W->>W: ¿pausa? ¿mensajes nuevos?
     W->>E: presencia "escribiendo" + sendText
-    W->>DB: sent, wa_message_id, llm_usage
+    W->>DB: sent, wa_message_id
+    W->>M: record(llm_usage)
 ```
 
 **Paso a paso**
-1. **Webhook:** valida el secreto, resuelve el negocio, filtra (`fromMe`, grupos, estados, reacciones) y descarta duplicados por `wa_message_id`. Responde 200 al instante; no hace trabajo pesado.
-2. **Guardado durable:** el mensaje va a `messages` con `processed_at = NULL`. Esa es la bandeja de entrada. Redis solo transporta IDs.
+
+1. **Webhook (`api/webhook`):** valida el secreto, resuelve el tenant (`tenancy`), filtra (`fromMe`, grupos, estados, reacciones) y descarta duplicados por `wa_message_id`. Responde 200 al instante.
+2. **Guardado durable (`conversations`):** el mensaje va a `messages` con `processed_at = NULL`. Redis solo transporta IDs.
 3. **Encolado y debounce:** `process_conversation` se encola con unos segundos de retraso; si llegan más mensajes del mismo cliente, se difiere de nuevo.
-4. **Chequeos previos (código, sin LLM):** estado del negocio (`status`), topes del plan, `bot_paused`, palabras de traspaso, antigüedad del mensaje (`stale_message_max_age_min`), tipo de mensaje (audio → transcripción si hay complemento de voz; imagen u otros → cortesía o traspaso).
-5. **Contexto:** prompt activo y ejemplos de voz (`prompt_versions`), resumen del cliente, últimos N mensajes, servicios, fecha y hora local del negocio, excepciones próximas.
+4. **Chequeos previos (código, sin LLM):** estado del tenant (`tenancy`), topes (`metering`), `bot_paused`, palabras de traspaso, antigüedad del mensaje, tipo de mensaje (audio → transcripción; imagen u otros → cortesía o traspaso).
+5. **Contexto (`conversations`):** prompt activo y ejemplos de voz (`prompt_versions`), resumen del cliente, últimos N mensajes, servicios, fecha y hora local, excepciones próximas.
 6. **LLM con herramientas** (bucle con límite de iteraciones): `list_services`, `check_availability`, `hold_slot`, `book_appointment`, `cancel_appointment`, `reschedule_appointment`, `request_human`. Los parámetros se validan y `customer_id` lo inyecta el backend.
 7. **Respuesta a la bandeja de salida** (`outbound_messages`), con `scheduled_at = inicio + max(0, retraso_objetivo − tiempo_ya_transcurrido)`.
-8. **Envío (`send_reply`):** toma la fila con cambio atómico `pending → sending` (idempotente), revisa de nuevo pausa y mensajes nuevos, envía presencia "escribiendo" y el texto, guarda el `wa_message_id` **antes** de considerar enviado y marca `sent`.
+8. **Envío (`send_reply`):** toma la fila con cambio atómico `pending → sending`, revisa de nuevo pausa y mensajes nuevos, envía presencia y el texto, guarda el `wa_message_id` **antes** de considerar enviado y marca `sent`.
 9. **Posproceso:** `llm_usage`, `processed_at`, actualización del resumen y programación de recordatorios.
 
-**Dos puntos de control de pausa:** antes de llamar al LLM y antes de enviar. Si el dueño tomó la conversación mientras se generaba la respuesta, ésta se cancela.
+**Dos puntos de control de pausa:** antes de llamar al LLM y antes de enviar. Si el operador tomó la conversación mientras se generaba la respuesta, esta se cancela.
 
 ---
 
-## 7. Asignación de turnos (determinista)
+## 10. Asignación de turnos (determinista)
 
-La conversación sirve para entender *qué quiere* el cliente. La asignación la decide `booking_service`:
+La conversación sirve para entender *qué quiere* el cliente. La asignación la decide `booking`:
 
 1. **Cálculo de huecos** por recurso: reglas semanales − excepciones (`closed`) + aperturas extra − citas existentes (`held`/`confirmed`), usando la duración del servicio más `buffer_min`.
 2. **Reserva provisional** (`held`, con `hold_expires_at`, p. ej. 10 minutos) al proponer o elegir un hueco.
@@ -458,7 +642,7 @@ La conversación sirve para entender *qué quiere* el cliente. La asignación la
 
 ---
 
-## 8. Cola (ARQ)
+## 11. Cola (ARQ)
 
 | Tarea | Función |
 |---|---|
@@ -475,7 +659,7 @@ Reglas: **Postgres primero, cola después**; lock por `(business_id, customer_id
 
 ---
 
-## 9. Despliegue (Docker Compose)
+## 12. Despliegue (Docker Compose)
 
 Mismo `docker-compose.yml` en WSL y VPS. **Verifica en la documentación de Evolution API los nombres de variables y la versión; fija versiones, no uses `latest`.**
 
@@ -483,6 +667,7 @@ Mismo `docker-compose.yml` en WSL y VPS. **Verifica en la documentación de Evol
 services:
   caddy:
     image: caddy:2
+    profiles: ["production"]
     ports: ["80:80", "443:443"]
     volumes: [./Caddyfile:/etc/caddy/Caddyfile, caddy_data:/data]
     depends_on: [backend, evolution-api]
@@ -493,7 +678,9 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-    volumes: [pg_data:/var/lib/postgresql/data, ./initdb:/docker-entrypoint-initdb.d]
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD}
+      EVOLUTION_DB_PASSWORD: ${EVOLUTION_DB_PASSWORD}
+    volumes: [pg_data:/var/lib/postgresql/data, ./WTM-DB:/docker-entrypoint-initdb.d:ro]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 10s
@@ -508,10 +695,14 @@ services:
     image: redis:7-alpine
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     volumes: [redis_queue_data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      retries: 5
     restart: unless-stopped
 
   evolution-api:
-    image: atendai/evolution-api:<VERSION_FIJA>      # verificar imagen y versión
+    image: evoapicloud/evolution-api:v2.3.7      # fijar versión
     environment:
       AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY}
       DATABASE_PROVIDER: postgresql
@@ -529,7 +720,7 @@ services:
     env_file: .env
     depends_on:
       postgres: { condition: service_healthy }
-      redis-queue: { condition: service_started }
+      redis-queue: { condition: service_healthy }
     restart: unless-stopped
 
   worker:
@@ -538,10 +729,10 @@ services:
     env_file: .env
     depends_on:
       postgres: { condition: service_healthy }
-      redis-queue: { condition: service_started }
+      redis-queue: { condition: service_healthy }
     restart: unless-stopped
 
-volumes: { pg_data: {}, redis_queue_data: {}, caddy_data: {} }
+volumes: { pg_data: {}, redis_queue_data: {}, evolution_instances: {}, caddy_data: {} }
 ```
 
 **Caddyfile**
@@ -561,17 +752,31 @@ Los puertos 5432, 6379 y 8080 no se publican. Para pruebas, Evolution apunta su 
 
 ---
 
-## 10. Respaldos, recursos y operación
+## 13. Seguridad y aislamiento
+
+- Solo Caddy expone puertos. Postgres, Redis y Evolution quedan en la red interna.
+- Webhook con secreto compartido (por tenant) y verificación de instancia; API key en Evolution; `/admin` autenticado.
+- Telegram: solo el `chat_id` autorizado del operador; secreto del webhook de Telegram.
+- Credenciales distintas por base; secretos del canal cifrados.
+- **Prompt injection:** el contenido del cliente es dato no confiable; el modelo solo actúa por herramientas con parámetros validados y límites por cliente.
+- **Aislamiento multi-tenant:** `business_id` obligatorio en repositorios; pruebas automáticas de fuga entre negocios.
+- Límite de gasto diario/mensual por tenant ante bucles o abuso (cuando existan topes).
+
+---
+
+## 14. Observabilidad, respaldos y operación
 
 **Respaldos dependientes del número, no de la sesión**
+
 - `pg_dump` diario de `app` y `evolution`.
-- **Exportación lógica por negocio**: un archivo por `phone_number` y fecha (`backups/<phone_number>/<AAAA-MM-DD>.json.gz.enc`) con servicios, recursos, reglas, excepciones, clientes, citas, prompts y configuración. Si una sesión de Evolution se cae o se pierde, el negocio se restaura con su número y solo hay que volver a escanear el QR.
+- **Exportación lógica por tenant**: un archivo por `phone_number` y fecha (`backups/<phone_number>/<AAAA-MM-DD>.json.gz.enc`) con servicios, recursos, reglas, excepciones, clientes, citas, prompts y configuración. Si una sesión de Evolution se cae o se pierde, el tenant se restaura con su número y solo hay que volver a escanear el QR.
 - Respaldo del volumen de Evolution (sesiones) como ayuda extra, sin depender de él.
-- Todos los respaldos **cifrados** y enviados fuera del VPS; restauración probada periódicamente. Los respaldos por número también facilitan la eliminación de datos de un negocio (ver `Legal.md`).
+- Todos los respaldos **cifrados** y enviados fuera del VPS; restauración probada periódicamente. Los respaldos por número también facilitan la eliminación de datos de un tenant (ver `Legal.md`).
 
 **Recursos:** VPS de 4 GB recomendado (Evolution con varias instancias + Postgres + 2 Redis + backend + worker). Mide el consumo con 5 a 7 instancias activas.
 
-**Observabilidad:**
+**Observabilidad**
+
 - `correlation_id` por mensaje, presente en el webhook, el job, las llamadas al LLM y el envío.
 - Alerta cuando una instancia de Evolution se desconecta, cuando hay mensajes pendientes antiguos o envíos `failed`.
 - `/health`, monitoreo externo y revisión semanal de `llm_usage`.
@@ -580,10 +785,11 @@ Los puertos 5432, 6379 y 8080 no se publican. Para pruebas, Evolution apunta su 
 
 ---
 
-## 11. Diferido a propósito (decidido, no olvidado)
+## 15. Diferido a propósito (decidido, no olvidado)
 
 | Tema | Estado |
 |---|---|
+| Planes de pago, precios y facturación | El esquema (`plans.features`, `max_*`, `business_addons`, `llm_usage`) está listo; hoy solo existe el plan `base` sin cobro. Ver `NEGOCIO.md`. |
 | Baja de clientes (opt-out "BAJA") | Contemplado en el esquema (`customers.opted_out`); la funcionalidad se desarrolla más adelante. |
 | Condición de carrera del traspaso (eco de mensajes del bot como `fromMe`) | Se resuelve al llegar a esa fase. Mitigación prevista: guardar el `wa_message_id` antes de enviar. |
 | Mensajes del humano directo a Evolution (sin pasar por el backend) y su puente con Telegram | Por diseñar al desarrollar las consolas. El backend registrará los mensajes del humano vía el webhook para historial y pausa. |
@@ -591,3 +797,4 @@ Los puertos 5432, 6379 y 8080 no se publican. Para pruebas, Evolution apunta su 
 | Segundo modelo (fallback) | Implementado pero apagado; pruebas con OpenRouter antes de producción. |
 | Aplicación / chat de Telegram para revisar citas y configuración | Por definir (empezar con Telegram). |
 | Coexistencia con la API oficial | Verificar compatibilidad con Evolution y con Meta antes de ofrecerla. |
+| Panel web | Fase posterior; la administración inicial es por API y scripts. |

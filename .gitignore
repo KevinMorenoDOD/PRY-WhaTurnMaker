@@ -27,3 +27,7 @@ backups/
 *.dump
 *.sql.gz
 *.log
+*-qr.png
+
+# Configuración local de Docker (workaround credsStore)
+.docker/

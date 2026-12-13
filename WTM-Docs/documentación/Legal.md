@@ -2,7 +2,7 @@
 
 **Versión:** 2.0 · **Fecha de revisión:** 11 de noviembre de 2026
 **Jurisdicción de referencia:** Colombia
-**Documentos relacionados:** `ARCHITECTURE.md`, `DESIGN.md`, `PLAN.md`, `../README.md`
+**Documentos relacionados:** `ARCHITECTURE.md`, `DESIGN.md`, `PLAN.md`, `NEGOCIO.md`, `../../README.md`
 
 > **Aviso importante:** este documento es una guía de trabajo para organizar el proyecto. **No es asesoría legal** y no reemplaza a un abogado. Las normas y las políticas de las plataformas cambian; cada punto marcado con ⚠️ debe validarse con un profesional (idealmente especializado en protección de datos y contratos de tecnología) antes de vender. Al final hay una lista de fuentes consultadas.
 
@@ -275,17 +275,21 @@ Cláusulas que no deberían faltar:
 
 ---
 
-## 16. Implicaciones legales por plan y complemento
+## 16. Implicaciones legales del plan actual y de los complementos
 
-| Tema | Básico | Pro | Premium |
-|---|---|---|---|
-| Riesgo de bloqueo del número | Cláusula obligatoria | Si elige QR | Reducida |
-| Meta como subencargado | Sí | Sí | Sí |
-| LLM / OpenRouter | Sí | Sí | Sí |
-| Telegram | Si activa | Sí | Sí |
-| STT (complemento de voz) | Si activa | Si activa | Si activa |
-| Recordatorios | Servicio de cita ya solicitada | Igual | Igual (+ plantillas en API oficial) |
-| Segmentos sensibles | No sin asesoría | No sin asesoría | Solo con asesoría específica |
+En la etapa actual existe **un solo plan (`base`)**, sin cobro. Todos los tenants reciben WhatsApp por Evolution API, transcripción de audios, recordatorios y traspaso a humano.
+
+| Tema | Plan `base` (actual) |
+|---|---|
+| Riesgo de bloqueo del número | Cláusula obligatoria (canal QR) |
+| Meta como subencargado | Sí |
+| LLM / OpenRouter | Sí |
+| Telegram | Opcional; si se activa, queda declarado |
+| STT (voz) | Sí, habilitado por defecto |
+| Recordatorios | Servicio de una cita ya solicitada |
+| Segmentos sensibles | No sin asesoría específica |
+
+> Cuando se introduzcan planes de pago, esta tabla debe volver a desglosarse por plan y actualizarse el anexo contractual. El esquema (`plans.features`, `business_addons`) ya lo soporta; ver `NEGOCIO.md`.
 
 ---
 

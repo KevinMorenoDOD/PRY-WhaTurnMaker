@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WTM · Modelo de datos</title>
+<style>
+  :root {
+    --bg: #f6f7fb;
+    --card: #ffffff;
+    --ink: #14161f;
+    --muted: #5d6475;
+    --line: #e3e6ef;
+    --accent: #1f6feb;
+    --tenancy: #2563eb;
+    --catalog: #059669;
+    --booking: #d97706;
+    --conversations: #7c3aed;
+    --metering: #db2777;
+    --shared: #64748b;
+    --radius: 14px;
+    --shadow: 0 10px 30px rgba(20, 22, 31, .07);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 32px 20px 64px; }
+
+  header.hero {
+    background: linear-gradient(135deg, #101528 0%, #1c2a4a 60%, #1f3d6b 100%);
+    color: #fff;
+    border-radius: 20px;
+    padding: 34px 32px;
+    box-shadow: var(--shadow);
+    position: relative;
+    overflow: hidden;
+  }
+  header.hero::after {
+    content: "";
+    position: absolute;
+    inset: auto -80px -120px auto;
+    width: 320px; height: 320px;
+    background: radial-gradient(circle, rgba(96,165,250,.45), transparent 65%);
+  }
+  header.hero h1 { margin: 0 0 8px; font-size: clamp(1.5rem, 3vw, 2.1rem); letter-spacing: -.02em; }
+  header.hero p { margin: 0; color: #c7d2e5; max-width: 780px; }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+  .badge {
+    font-size: .78rem; letter-spacing: .02em;
+    background: rgba(255,255,255,.1);
+    border: 1px solid rgba(255,255,255,.18);
+    padding: 5px 10px; border-radius: 999px; color: #e6edf8;
+  }
+
+  .tabs {
+    display: flex; flex-wrap: wrap; gap: 8px;
+    margin: 26px 0 18px;
+    position: sticky; top: 0; z-index: 5;
+    background: var(--bg);
+    padding: 10px 0;
+  }
+  .tab {
+    appearance: none; border: 1px solid var(--line); background: var(--card);
+    color: var(--muted); font: inherit; font-size: .9rem; font-weight: 600;
+    padding: 9px 16px; border-radius: 999px; cursor: pointer;
+    transition: all .15s ease;
+  }
+  .tab:hover { border-color: #c7cfe0; color: var(--ink); }
+  .tab[aria-selected="true"] {
+    background: var(--ink); border-color: var(--ink); color: #fff;
+    box-shadow: 0 6px 18px rgba(20,22,31,.18);
+  }
+
+  .panel { display: none; }
+  .panel.active { display: block; animation: fade .18s ease; }
+  @keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: var(--radius); box-shadow: var(--shadow);
+    padding: 22px;
+  }
+  .card + .card { margin-top: 18px; }
+  .card h2 { margin: 0 0 6px; font-size: 1.15rem; letter-spacing: -.01em; }
+  .card p.lead { margin: 0 0 18px; color: var(--muted); }
+
+  .diagram { overflow-x: auto; padding: 8px; min-height: 200px; }
+  .diagram svg { max-width: 100%; height: auto; }
+  .error { color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; padding: 12px 14px; border-radius: 10px; }
+
+  .fallback {
+    display: none;
+    background: #fffbeb; border: 1px solid #fde68a; color: #78350f;
+    border-radius: 10px; padding: 14px 16px; margin-top: 14px; font-size: .92rem;
+  }
+  .fallback.show { display: block; }
+  .fallback code { background: rgba(120,53,15,.08); padding: 1px 5px; border-radius: 4px; }
+
+  .modules { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+  .module {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 18px 18px 16px; box-shadow: var(--shadow);
+    border-top: 4px solid var(--shared);
+  }
+  .module.tenancy { border-top-color: var(--tenancy); }
+  .module.catalog { border-top-color: var(--catalog); }
+  .module.booking { border-top-color: var(--booking); }
+  .module.conversations { border-top-color: var(--conversations); }
+  .module.metering { border-top-color: var(--metering); }
+  .module.shared { border-top-color: var(--shared); }
+
+  .module h3 { margin: 0 0 4px; font-size: 1.02rem; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .module.tenancy .dot { background: var(--tenancy); }
+  .module.catalog .dot { background: var(--catalog); }
+  .module.booking .dot { background: var(--booking); }
+  .module.conversations .dot { background: var(--conversations); }
+  .module.metering .dot { background: var(--metering); }
+  .module.shared .dot { background: var(--shared); }
+  .module .role { color: var(--muted); font-size: .88rem; margin: 0 0 12px; }
+  .module .tables { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .chip {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: .76rem; background: #f3f5fa; border: 1px solid var(--line);
+    color: #2b3244; padding: 3px 7px; border-radius: 6px;
+  }
+  .module .note { font-size: .82rem; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 10px; }
+  .module .note strong { color: var(--ink); }
+
+  table.rel { width: 100%; border-collapse: collapse; font-size: .9rem; }
+  table.rel th, table.rel td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  table.rel th { color: var(--muted); font-weight: 600; font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; }
+  table.rel td code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .82rem; background: #f3f5fa; padding: 1px 5px; border-radius: 4px; }
+
+  ul.rules { margin: 0; padding-left: 20px; }
+  ul.rules li { margin: 8px 0; }
+  ul.rules strong { color: var(--ink); }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 860px) { .grid2 { grid-template-columns: 1fr; } }
+
+  footer { margin-top: 28px; color: var(--muted); font-size: .82rem; text-align: center; }
+  footer code { background: #eef1f7; padding: 1px 5px; border-radius: 4px; }
+
+  @media print {
+    body { background: #fff; }
+    .tabs { display: none; }
+    .panel { display: block !important; page-break-inside: avoid; }
+    .card, .module { box-shadow: none; }
+    header.hero { background: #101528 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <h1>Modelo de datos · WTM</h1>
+    <p>Representación del esquema <code>app</code> de PostgreSQL, agrupado por módulo dueño. Fuente: <strong>ARCHITECTURE.md §8</strong>.</p>
+    <div class="badges">
+      <span class="badge">17 tablas</span>
+      <span class="badge">6 módulos</span>
+      <span class="badge">Multi-tenant por business_id</span>
+      <span class="badge">UTC · timestamptz</span>
+      <span class="badge">PostgreSQL 16</span>
+    </div>
+  </header>
+
+  <nav class="tabs" role="tablist" aria-label="Vistas del modelo de datos">
+    <button class="tab" role="tab" data-tab="er" aria-selected="true">ER completo</button>
+    <button class="tab" role="tab" data-tab="modules" aria-selected="false">Por módulo</button>
+    <button class="tab" role="tab" data-tab="rules" aria-selected="false">Relaciones y reglas</button>
+    <button class="tab" role="tab" data-tab="flow" aria-selected="false">Flujo de datos</button>
+  </nav>
+
+  <main>
+    <section class="panel active" id="panel-er" role="tabpanel">
+      <div class="card">
+        <h2>Diagrama entidad-relación</h2>
+        <p class="lead">PK = clave primaria · FK = clave foránea · UK = único. Las cardinalidades se leen de izquierda a derecha.</p>
+        <div class="diagram" id="er-diagram" data-diagram="er"></div>
+        <div class="fallback" id="er-fallback">
+          No se pudo cargar Mermaid desde el CDN. Abre este archivo con conexión a internet o revisa la pestaña
+          <strong>Por módulo</strong>, que no depende de JavaScript.
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-modules" role="tabpanel">
+      <div class="card" style="margin-bottom:18px">
+        <h2>Mapa de módulos y tablas</h2>
+        <p class="lead">Cada tabla tiene un solo dueño. Un módulo no lee las tablas de otro: pasa por su caso de uso o su puerto.</p>
+      </div>
+      <div class="modules">
+
+        <article class="module tenancy">
+          <h3><span class="dot"></span>tenancy</h3>
+          <p class="role">Identidad del tenant, configuración efectiva, plan y estado.</p>
+          <div class="tables">
+            <span class="chip">plans</span>
+            <span class="chip">businesses</span>
+            <span class="chip">business_settings</span>
+            <span class="chip">business_addons</span>
+          </div>
+          <p class="note"><strong>No hace:</strong> agenda, mensajes ni LLM. <strong>Clave:</strong> <code>businesses.phone_number</code> es único y estable; <code>plan_id</code> apunta al plan <code>base</code>.</p>
+        </article>
+
+        <article class="module catalog">
+          <h3><span class="dot"></span>catalog</h3>
+          <p class="role">Qué vende el negocio y cuándo trabaja. Datos editables; el LLM solo lee.</p>
+          <div class="tables">
+            <span class="chip">services</span>
+            <span class="chip">resources</span>
+            <span class="chip">resource_services</span>
+            <span class="chip">availability_rules</span>
+            <span class="chip">schedule_exceptions</span>
+          </div>
+          <p class="note"><strong>No hace:</strong> calcular huecos ni crear citas. <strong>Clave:</strong> <code>resource_services</code> es N:M; una pausa de almuerzo son dos filas en <code>availability_rules</code>.</p>
+        </article>
+
+        <article class="module booking">
+          <h3><span class="dot"></span>booking</h3>
+          <p class="role">Huecos, reservas provisionales, citas y recordatorios.</p>
+          <div class="tables">
+            <span class="chip">appointments</span>
+          </div>
+          <p class="note"><strong>No hace:</strong> enviar mensajes. <strong>Clave:</strong> restricción <code>EXCLUDE</code> por <code>resource_id</code> y rango de tiempo para <code>held</code>/<code>confirmed</code>.</p>
+        </article>
+
+        <article class="module conversations">
+          <h3><span class="dot"></span>conversations</h3>
+          <p class="role">Pipeline del mensaje, contexto, LLM, bandejas, traspaso y prompts.</p>
+          <div class="tables">
+            <span class="chip">customers</span>
+            <span class="chip">messages</span>
+            <span class="chip">outbound_messages</span>
+            <span class="chip">handoffs</span>
+            <span class="chip">prompt_versions</span>
+          </div>
+          <p class="note"><strong>No hace:</strong> calcular huecos ni escribir citas. <strong>Clave:</strong> <code>UNIQUE (business_id, wa_message_id)</code> y estado de <code>outbound_messages</code> con transición atómica.</p>
+        </article>
+
+        <article class="module metering">
+          <h3><span class="dot"></span>metering</h3>
+          <p class="role">Medición de consumo de LLM y STT. No decide comportamiento.</p>
+          <div class="tables">
+            <span class="chip">llm_usage</span>
+          </div>
+          <p class="note"><strong>No hace:</strong> degradar el modelo ni pausar. <strong>Clave:</strong> <code>kind</code> distingue <code>chat</code>, <code>summary</code> y <code>stt</code>; <code>audio_seconds</code> mide la voz.</p>
+        </article>
+
+        <article class="module shared">
+          <h3><span class="dot"></span>shared</h3>
+          <p class="role">Infraestructura transversal y auditoría.</p>
+          <div class="tables">
+            <span class="chip">audit_log</span>
+          </div>
+          <p class="note"><strong>No hace:</strong> lógica de negocio. <strong>Clave:</strong> <code>business_id</code> es nullable y se pone en <code>NULL</code> si el tenant se elimina.</p>
+        </article>
+
+      </div>
+    </section>
+
+    <section class="panel" id="panel-rules" role="tabpanel">
+      <div class="grid2">
+        <div class="card">
+          <h2>Relaciones principales</h2>
+          <p class="lead">Cardinalidades y llave foránea.</p>
+          <table class="rel">
+            <thead><tr><th>Relación</th><th>Cardinalidad</th><th>FK</th></tr></thead>
+            <tbody>
+              <tr><td>plans → businesses</td><td>1 : N</td><td><code>plan_id</code></td></tr>
+              <tr><td>businesses → business_settings</td><td>1 : 1</td><td><code>business_id</code> (PK)</td></tr>
+              <tr><td>businesses → business_addons</td><td>1 : N</td><td><code>business_id</code></td></tr>
+              <tr><td>businesses → prompt_versions</td><td>1 : N</td><td><code>business_id</code> (NULL = global)</td></tr>
+              <tr><td>businesses → services</td><td>1 : N</td><td><code>business_id</code></td></tr>
+              <tr><td>businesses → resources</td><td>1 : N</td><td><code>business_id</code></td></tr>
+              <tr><td>resources ↔ services</td><td>N : M</td><td><code>resource_services</code></td></tr>
+              <tr><td>resources → availability_rules</td><td>1 : N</td><td><code>resource_id</code></td></tr>
+              <tr><td>businesses → schedule_exceptions</td><td>1 : N</td><td><code>business_id</code></td></tr>
+              <tr><td>resources → schedule_exceptions</td><td>0..1 : N</td><td><code>resource_id</code> (NULL = todo)</td></tr>
+              <tr><td>businesses → customers</td><td>1 : N</td><td><code>business_id</code></td></tr>
+              <tr><td>customers → messages</td><td>1 : N</td><td><code>customer_id</code></td></tr>
+              <tr><td>customers → outbound_messages</td><td>1 : N</td><td><code>customer_id</code></td></tr>
+              <tr><td>businesses → appointments</td><td>1 : N</td><td><code>business_id</code></td></tr>
+              <tr><td>customers → appointments</td><td>1 : N</td><td><code>customer_id</code></td></tr>
+              <tr><td>resources → appointments</td><td>1 : N</td><td><code>resource_id</code></td></tr>
+              <tr><td>services → appointments</td><td>1 : N</td><td><code>service_id</code></td></tr>
+              <tr><td>customers → handoffs</td><td>1 : N</td><td><code>customer_id</code></td></tr>
+              <tr><td>businesses → llm_usage</td><td>1 : N</td><td><code>business_id</code></td></tr>
+              <tr><td>customers → llm_usage</td><td>0..1 : N</td><td><code>customer_id</code> (SET NULL)</td></tr>
+              <tr><td>businesses → audit_log</td><td>0..1 : N</td><td><code>business_id</code> (SET NULL)</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <h2>Invariantes del modelo</h2>
+          <p class="lead">Reglas que la base y el código deben garantizar.</p>
+          <ul class="rules">
+            <li><strong>Doble reserva:</strong> <code>EXCLUDE USING gist (resource_id WITH =, tstzrange(starts_at, ends_at) WITH &amp;&amp;)</code> para <code>held</code> y <code>confirmed</code>. Es por recurso, no por negocio.</li>
+            <li><strong>Idempotencia de entrada:</strong> <code>UNIQUE (business_id, wa_message_id)</code> en <code>messages</code>.</li>
+            <li><strong>Un cliente por número y negocio:</strong> <code>UNIQUE (business_id, phone_number)</code> en <code>customers</code>.</li>
+            <li><strong>Un prompt activo:</strong> índice único parcial <code>ux_prompt_active</code> sobre <code>business_id</code> y <code>kind</code>.</li>
+            <li><strong>Tenant obligatorio:</strong> toda tabla de negocio lleva <code>business_id</code> y toda consulta lo filtra.</li>
+            <li><strong>Tiempo:</strong> todo se guarda en UTC (<code>timestamptz</code>); la zona del negocio vive en <code>businesses.timezone</code>.</li>
+            <li><strong>Reservas provisionales:</strong> Postgres no permite <code>now()</code> en la restricción; un cron marca <code>held → expired</code> y <code>booking</code> expira antes de reservar.</li>
+            <li><strong>Audio:</strong> se guarda la transcripción en <code>messages.content</code>; el archivo se descarta.</li>
+            <li><strong>Plan único:</strong> una fila <code>base</code> con <code>price_usd</code> y topes en <code>NULL</code>; el esquema soporta más planes sin cambios.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-flow" role="tabpanel">
+      <div class="card">
+        <h2>Flujo de datos de un mensaje</h2>
+        <p class="lead">Quién escribe qué tabla y en qué orden. El webhook solo persiste y encola; el worker hace el trabajo pesado.</p>
+        <div class="diagram" id="flow-diagram" data-diagram="flow"></div>
+        <div class="fallback" id="flow-fallback">
+          No se pudo cargar Mermaid desde el CDN. Abre este archivo con conexión a internet para ver el diagrama de flujo.
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    Generado desde <code>WTM-Docs/documentación/ARCHITECTURE.md</code> · Esquema <code>app</code> · PostgreSQL 16.
+  </footer>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script>
+  const definitions = {
+    er: String.raw`
+erDiagram
+    plans {
+        text id PK "base"
+        text name
+        numeric price_usd "NULL = sin cobro"
+        text llm_model
+        text llm_fallback_model "apagado"
+        text channel_type
+        int max_conversations_month "NULL = sin tope"
+        numeric max_llm_cost_usd_month "NULL = sin tope"
+        int max_resources "NULL = sin tope"
+        jsonb features
+        timestamptz created_at
+    }
+    businesses {
+        uuid id PK
+        text name
+        text vertical
+        text phone_number UK "llave natural"
+        text instance_name UK "sesion Evolution"
+        text timezone
+        text plan_id FK "base"
+        text channel_type
+        jsonb channel_config
+        text owner_notify_phone
+        text status
+        timestamptz plan_started_at
+        timestamptz created_at
+    }
+    business_settings {
+        uuid business_id PK, FK
+        jsonb config
+        timestamptz updated_at
+    }
+    business_addons {
+        uuid business_id PK, FK
+        text addon PK
+        bool is_active
+        jsonb config
+    }
+    prompt_versions {
+        bigint id PK
+        uuid business_id FK "NULL = global"
+        text kind
+        int version
+        text content
+        bool is_active
+        text created_by
+        timestamptz created_at
+    }
+    services {
+        uuid id PK
+        uuid business_id FK
+        text name
+        text description
+        int duration_min
+        int buffer_min
+        numeric price
+        text currency
+        bool is_active
+        int sort_order
+    }
+    resources {
+        uuid id PK
+        uuid business_id FK
+        text name
+        text kind
+        bool is_active
+    }
+    resource_services {
+        uuid resource_id PK, FK
+        uuid service_id PK, FK
+    }
+    availability_rules {
+        bigint id PK
+        uuid resource_id FK
+        smallint weekday
+        time start_time
+        time end_time
+    }
+    schedule_exceptions {
+        bigint id PK
+        uuid business_id FK
+        uuid resource_id FK "NULL = todo el negocio"
+        text kind
+        timestamptz starts_at
+        timestamptz ends_at
+        text reason
+        timestamptz created_at
+    }
+    customers {
+        uuid id PK
+        uuid business_id FK
+        text phone_number UK
+        text display_name
+        text summary
+        bool bot_paused
+        timestamptz paused_until
+        timestamptz consent_at
+        text consent_source
+        text consent_message_id
+        text policy_version
+        bool opted_out "diferido"
+        timestamptz created_at
+    }
+    messages {
+        bigint id PK
+        uuid business_id FK
+        uuid customer_id FK
+        text direction
+        text role
+        text wa_message_id UK "unico por negocio"
+        text content_type
+        text content "para audio: transcripcion"
+        uuid correlation_id
+        timestamptz processed_at "NULL = pendiente"
+        timestamptz created_at
+    }
+    outbound_messages {
+        bigint id PK
+        uuid business_id FK
+        uuid customer_id FK
+        uuid correlation_id
+        text content
+        text status
+        timestamptz scheduled_at
+        timestamptz sent_at
+        text wa_message_id
+        int attempts
+        text last_error
+        timestamptz created_at
+    }
+    appointments {
+        uuid id PK
+        uuid business_id FK
+        uuid customer_id FK
+        uuid resource_id FK
+        uuid service_id FK
+        timestamptz starts_at
+        timestamptz ends_at
+        text status
+        timestamptz hold_expires_at
+        timestamptz reminder_at
+        timestamptz reminder_sent_at
+        text notes
+        timestamptz created_at
+    }
+    handoffs {
+        bigint id PK
+        uuid business_id FK
+        uuid customer_id FK
+        text category
+        text reason
+        timestamptz created_at
+        timestamptz resolved_at
+    }
+    llm_usage {
+        bigint id PK
+        uuid business_id FK
+        uuid customer_id FK
+        text kind "chat, summary o stt"
+        text model
+        int tokens_in
+        int tokens_out
+        int audio_seconds
+        numeric cost_usd
+        timestamptz created_at
+    }
+    audit_log {
+        bigint id PK
+        uuid business_id FK "SET NULL"
+        text actor
+        text action
+        jsonb detail
+        timestamptz created_at
+    }
+
+    plans ||--o{ businesses : "plan_id"
+    businesses ||--|| business_settings : "settings"
+    businesses ||--o{ business_addons : "addons"
+    businesses ||--o{ prompt_versions : "prompts"
+    businesses ||--o{ services : "ofrece"
+    businesses ||--o{ resources : "tiene"
+    resources ||--o{ resource_services : "presta"
+    services ||--o{ resource_services : "es prestado"
+    resources ||--o{ availability_rules : "horario"
+    businesses ||--o{ schedule_exceptions : "excepciones"
+    resources |o--o{ schedule_exceptions : "bloqueo puntual"
+    businesses ||--o{ customers : "clientes"
+    customers ||--o{ messages : "inbox"
+    customers ||--o{ outbound_messages : "outbox"
+    businesses ||--o{ appointments : "agenda"
+    customers ||--o{ appointments : "reserva"
+    resources ||--o{ appointments : "atiende"
+    services ||--o{ appointments : "servicio"
+    customers ||--o{ handoffs : "escala"
+    businesses ||--o{ llm_usage : "consume"
+    customers |o--o{ llm_usage : "opcional"
+    businesses |o--o{ audit_log : "auditoria"
+`,
+    flow: String.raw`
+sequenceDiagram
+    autonumber
+    participant C as Cliente
+    participant E as Evolution API
+    participant A as api/webhook
+    participant T as tenancy
+    participant DB as PostgreSQL
+    participant Q as Redis/ARQ
+    participant W as conversations
+    participant L as LLM
+    participant B as booking
+    participant K as catalog
+    participant M as metering
+
+    C->>E: mensaje
+    E->>A: webhook
+    A->>T: resolver tenant y validar secreto
+    A->>DB: INSERT messages (processed_at NULL)
+    A->>Q: encolar process_conversation
+    A-->>E: 200 OK
+    Q->>W: process_conversation
+    W->>T: estado y limites
+    W->>M: check_quota
+    W->>L: contexto + herramientas
+    L-->>W: tool calls / respuesta
+    W->>B: check_availability / hold / book
+    B->>K: reglas y excepciones (puerto)
+    K-->>B: datos
+    B-->>W: cita confirmada
+    W->>DB: INSERT outbound_messages
+    Q->>W: send_reply
+    W->>E: presencia + sendText
+    W->>DB: sent + wa_message_id
+    W->>M: record llm_usage
+`
+  };
+
+  let mermaidReady = false;
+  const rendered = new Set();
+
+  function initMermaid() {
+    if (!window.mermaid) {
+      document.getElementById('er-fallback').classList.add('show');
+      document.getElementById('flow-fallback').classList.add('show');
+      return false;
+    }
+    window.mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'loose',
+      theme: 'base',
+      themeVariables: {
+        fontFamily: 'ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif',
+        fontSize: '13px',
+        primaryColor: '#eef2ff',
+        primaryBorderColor: '#c7d2fe',
+        primaryTextColor: '#1e1b4b',
+        lineColor: '#94a3b8',
+        tertiaryColor: '#f8fafc'
+      },
+      er: { useMaxWidth: true },
+      sequence: { useMaxWidth: true, wrap: true }
+    });
+    mermaidReady = true;
+    return true;
+  }
+
+  async function renderDiagram(panel) {
+    if (!mermaidReady) return;
+    const target = panel.querySelector('[data-diagram]');
+    if (!target || rendered.has(target.id)) return;
+    const definition = definitions[target.dataset.diagram];
+    if (!definition) return;
+    try {
+      const { svg } = await window.mermaid.render('svg-' + target.id, definition);
+      target.innerHTML = svg;
+      rendered.add(target.id);
+    } catch (err) {
+      console.error(err);
+      target.innerHTML = '<p class="error">No se pudo renderizar este diagrama. Revisa la consola del navegador.</p>';
+    }
+  }
+
+  function activate(tabName) {
+    document.querySelectorAll('.tab').forEach((tab) => {
+      tab.setAttribute('aria-selected', String(tab.dataset.tab === tabName));
+    });
+    document.querySelectorAll('.panel').forEach((panel) => {
+      panel.classList.toggle('active', panel.id === 'panel-' + tabName);
+    });
+    const active = document.getElementById('panel-' + tabName);
+    if (active) renderDiagram(active);
+  }
+
+  document.querySelectorAll('.tab').forEach((tab) => {
+    tab.addEventListener('click', () => activate(tab.dataset.tab));
+  });
+
+  window.addEventListener('load', () => {
+    if (initMermaid()) {
+      renderDiagram(document.getElementById('panel-er'));
+    }
+  });
+</script>
+</body>
+</html>

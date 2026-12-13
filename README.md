@@ -2,10 +2,12 @@
 
 Asistente virtual para **negocios que agendan citas** (barberías, consultorios, estudios, etc.) que atiende por WhatsApp, responde preguntas frecuentes **del negocio** y **agenda, cancela y reagenda citas** usando un LLM con *tool calling*. Un solo despliegue atiende a varios negocios (multi-tenant), cada uno con su propio número, servicios, horarios y estilo.
 
-> **Estado:** MVP implementado (Fase 0 y núcleo de Fases 1–2). La consola de Telegram envía avisos; responder desde Telegram y Chatwoot siguen diferidos. Primera vertical: barberías.
+> **Estado:** documentación y plan de implementación listos. El código de aplicación (`WTM-Back/src`) se construye por fases según [`PLAN.md`](./WTM-Docs/documentación/PLAN.md).
 >
-> **Arranque:** ver [`COMO_ARRANCAR.md`](./COMO_ARRANCAR.md). Comando rápido: `./start.sh`.
-> Ver [`ARCHITECTURE.md`](./WTM-Docs/ARCHITECTURE.md), [`DESIGN.md`](./WTM-Docs/DESIGN.md), [`PLAN.md`](./WTM-Docs/PLAN.md) y [`Legal.md`](./WTM-Docs/Legal.md).
+> **Etapa actual:** un solo plan (`base`) con WhatsApp por Evolution API y transcripción de audios habilitada para todos los negocios. Sin cobro ni planes de pago.
+>
+> **Arranque:** ver [`COMO_ARRANCAR.md`](./WTM-Docs/funcionales/COMO_ARRANCAR.md). Comando rápido: `./start.sh`.
+> Ver [`ARCHITECTURE.md`](./WTM-Docs/documentación/ARCHITECTURE.md), [`DESIGN.md`](./WTM-Docs/documentación/DESIGN.md), [`PLAN.md`](./WTM-Docs/documentación/PLAN.md), [`NEGOCIO.md`](./WTM-Docs/documentación/NEGOCIO.md) y [`Legal.md`](./WTM-Docs/documentación/Legal.md).
 
 ---
 
@@ -16,8 +18,8 @@ Asistente virtual para **negocios que agendan citas** (barberías, consultorios,
 - Agenda con **servicios, recursos (barberos/profesionales) y horarios editables**, excepciones (festivos, vacaciones, bloqueos), reservas provisionales y **prevención de doble reserva en la base de datos**.
 - **Recordatorios de cita** desde el MVP.
 - **Traspaso a humano** por reglas, por intención (LLM) o cuando el dueño responde: el bot se pausa y avisa por la consola activa (app de WhatsApp, Telegram opcional; Chatwoot previsto).
-- **Notas de voz** como complemento (transcripción).
-- **Planes y complementos** configurables en base de datos (canal, modelo, límites, funciones).
+- **Notas de voz** incluidas: transcripción del audio, que se descarta tras procesarlo.
+- **Configuración por tenant en base de datos:** un plan `base` con WhatsApp y audios habilitados; el esquema soporta más planes y complementos sin rediseño.
 - Idempotencia de webhooks, debounce de mensajes seguidos, lock por cliente y envío idempotente.
 - Registro de consumo del LLM/STT por negocio (`llm_usage`).
 - Canal desacoplado: Evolution API hoy; API oficial de WhatsApp (o coexistencia) después.
@@ -53,10 +55,10 @@ graph LR
 
 1. El webhook valida, filtra, deduplica y **guarda** el mensaje; encola `process_conversation` con unos segundos de espera (debounce).
 2. El worker agrupa los mensajes, arma el contexto (prompt activo, estilo, resumen, historial, servicios, hora local) y llama al LLM con herramientas.
-3. Los turnos los **decide el código** (`booking_service`): huecos, reserva provisional, confirmación y restricción en Postgres.
+3. Los turnos los **decide el código** (módulo `booking`): huecos, reserva provisional, confirmación y restricción en Postgres.
 4. La respuesta va a la bandeja de salida con envío programado; antes de enviar se revisa que no haya pausa ni mensajes nuevos.
 
-Detalles completos (esquema SQL, cola, Compose, respaldos) en [`ARCHITECTURE.md`](./ARCHITECTURE.md).
+Detalles completos (esquema SQL, cola, Compose, respaldos) en [`ARCHITECTURE.md`](./WTM-Docs/documentación/ARCHITECTURE.md).
 
 ---
 
@@ -85,10 +87,10 @@ docker compose up -d
 # 4. Migraciones
 docker compose exec backend alembic upgrade head
 
-# 5. Cargar planes y un negocio de prueba
+# 5. Cargar el plan base y un negocio de prueba
 docker compose exec backend python -m scripts.seed_plans
 docker compose exec backend python -m scripts.create_business \
-  --name "Barbería Demo" --phone 573001234567 --instance demo --plan basic
+  --name "Barbería Demo" --phone 573001234567 --instance demo --plan base
 
 # 6. Crear la instancia en Evolution API, escanear el QR y apuntar el webhook a
 #    http://backend:3000/webhook/demo   (con el secreto del negocio)
@@ -107,7 +109,7 @@ docker compose exec backend python -m scripts.create_business \
 | `REDIS_QUEUE_URL` | Redis de la cola (AOF, `noeviction`) |
 | `LLM_PROVIDER` / `LLM_API_KEY` / `LLM_MODEL` | Proveedor (p. ej. OpenRouter), clave y modelo |
 | `LLM_FALLBACK_MODEL` | Modelo de respaldo (implementado, **apagado** por defecto) |
-| `STT_API_KEY` | Transcripción de voz (si se activa el complemento) |
+| `STT_API_KEY` | Transcripción de voz (habilitada por el plan `base`) |
 | `TELEGRAM_BOT_TOKEN` | Bot de Telegram (opcional) |
 | `BACKUP_*` | Destino y clave de cifrado de respaldos |
 | `DOMAIN_API` / `DOMAIN_EVO` | Dominios para Caddy (producción) |
@@ -120,24 +122,25 @@ Nunca subas `.env` al repositorio.
 
 ```
 .
-├── WTM-Back/              # backend FastAPI + worker ARQ
+├── WTM-Back/              # backend FastAPI + worker ARQ (misma imagen)
 │   ├── src/
-│   │   ├── config/        # settings, database, LLM
-│   │   ├── api/           # webhook y admin
-│   │   ├── channels/      # Evolution, Cloud API (stub)
-│   │   ├── consoles/      # whatsapp_app, telegram, chatwoot (módulo listo)
-│   │   ├── workers/       # tareas ARQ y cron
-│   │   ├── services/      # pipeline, contexto, LLM, agenda, recordatorios, STT
-│   │   ├── repositories/  # acceso a datos (siempre con business_id)
-│   │   ├── models/
+│   │   ├── main.py        # entrypoint FastAPI
+│   │   ├── composition.py # contenedor de dependencias
+│   │   ├── api/           # webhook, admin, health
+│   │   ├── workers/       # settings ARQ, jobs y cron
+│   │   ├── modules/       # tenancy, catalog, booking, conversations, metering
+│   │   ├── integrations/  # channels, consoles, llm, stt
+│   │   ├── shared/        # config, db, security, queue, audit, domain
 │   │   └── migrations/    # Alembic
 │   ├── scripts/           # seed_plans, create_business, ...
-│   ├── tests/
+│   ├── tests/             # unit, integration, e2e
 │   └── Dockerfile
-├── WTM-Front/             # reservado para el panel web (Fase 4)
-├── WTM-Docs/              # ARCHITECTURE, DESIGN, PLAN, Legal
-├── initdb/                # crea bases y usuarios (evolution, app)
-├── Caddyfile
+├── WTM-Front/             # reservado para el panel web (fase posterior)
+├── WTM-Docs/
+│   ├── documentación/     # ARCHITECTURE, DESIGN, PLAN, NEGOCIO, Legal
+│   ├── funcionales/       # COMO_ARRANCAR
+│   └── diagramas/         # modelo-datos.html
+├── WTM-DB/                # script de inicialización de bases y usuarios
 ├── docker-compose.yml
 ├── .env.example
 └── README.md
@@ -149,16 +152,18 @@ Nunca subas `.env` al repositorio.
 
 | Documento | Contenido |
 |---|---|
-| [`WTM-Docs/ARCHITECTURE.md`](./WTM-Docs/ARCHITECTURE.md) | Topología, multi-tenant, backend, configuración por capas, esquema PostgreSQL, flujo, cola, Compose y respaldos. |
-| [`WTM-Docs/DESIGN.md`](./WTM-Docs/DESIGN.md) | Decisiones, reglas de comportamiento (pipeline, retraso, agenda, traspaso, voz), riesgos y fases. |
-| [`WTM-Docs/PLAN.md`](./WTM-Docs/PLAN.md) | Planes Básico/Pro/Premium, complementos, márgenes y reglas de implementación. |
-| [`WTM-Docs/Legal.md`](./WTM-Docs/Legal.md) | Protección de datos (Colombia), cartel con QR, subencargados, WhatsApp/Meta, contratos y checklist. |
+| [`ARCHITECTURE.md`](./WTM-Docs/documentación/ARCHITECTURE.md) | Topología, monolito modular, módulos, puertos, configuración por capas, esquema PostgreSQL, flujo, cola, Compose y respaldos. |
+| [`DESIGN.md`](./WTM-Docs/documentación/DESIGN.md) | Decisiones técnicas, límites de módulos, reglas del pipeline, agenda, traspaso, voz, seguridad y pruebas. |
+| [`PLAN.md`](./WTM-Docs/documentación/PLAN.md) | Plan de implementación y desarrollo por fases, con entregables y criterios de aceptación. |
+| [`NEGOCIO.md`](./WTM-Docs/documentación/NEGOCIO.md) | Modelo de servicio, alcance, plan único actual, costos operativos, onboarding e indicadores. |
+| [`Legal.md`](./WTM-Docs/documentación/Legal.md) | Protección de datos (Colombia), cartel con QR, subencargados, WhatsApp/Meta, contratos y checklist. |
+| [`modelo-datos.html`](./WTM-Docs/diagramas/modelo-datos.html) | Diagramas interactivos: ER completo, mapa por módulo, relaciones e invariantes y flujo de datos. |
 
 ---
 
 ## Alta de un nuevo negocio (resumen)
 
-1. Registrar el negocio (número, zona horaria, plan) y su **prompt** (estilo con ejemplos reales de mensajes del dueño).
+1. Registrar el negocio (número, zona horaria) y su **prompt** (estilo con ejemplos reales de mensajes del operador).
 2. Cargar **servicios, recursos, horarios y excepciones** (editables luego por Telegram/panel).
 3. Crear la instancia en Evolution API, vincular el número y configurar el webhook.
 4. Configurar **consolas del humano** (app de WhatsApp, Telegram si aplica) y complementos (voz).
@@ -176,7 +181,7 @@ Nunca subas `.env` al repositorio.
 
 ## Consideraciones legales (resumen)
 
-El negocio es *Responsable* de los datos y este servicio es *Encargado*: se requiere contrato de transmisión, aviso de tratamiento (cartel con QR y respaldo en el primer contacto) y política de retención. El uso de Evolution por QR **no es un canal oficial de WhatsApp** y conlleva riesgo de bloqueo. El asistente se presenta como virtual y no finge ser una persona. Lee [`Legal.md`](./Legal.md) antes de vender. Este README no es asesoría legal.
+El negocio es *Responsable* de los datos y este servicio es *Encargado*: se requiere contrato de transmisión, aviso de tratamiento (cartel con QR y respaldo en el primer contacto) y política de retención. El uso de Evolution por QR **no es un canal oficial de WhatsApp** y conlleva riesgo de bloqueo. El asistente se presenta como virtual y no finge ser una persona. Lee [`Legal.md`](./WTM-Docs/documentación/Legal.md) antes de vender. Este README no es asesoría legal.
 
 ## Pruebas
 
@@ -188,13 +193,17 @@ Prioridades: idempotencia de webhooks y de envío, doble reserva y reservas prov
 
 ## Hoja de ruta
 
-- [x] **Fase 0:** entorno Docker, migraciones, canal falso.
-- [x] **Fase 1:** webhook, bandejas, worker, LLM con herramientas, agenda (servicios/recursos/horarios), recordatorios, `llm_usage`, prompts versionados.
-- [x] **Fase 2:** debounce y locks, cancelar/reagendar, traspaso (app + avisos Telegram), excepciones editables, resumen, voz, Caddy, respaldos por número.
-- [ ] **Fase 3:** producción con 3 a 7 negocios, staging aprobado, panel/Telegram de administración (responder desde Telegram).
-- [ ] **Fase 4:** API oficial/coexistencia (Premium), baja de clientes, refinar condición de carrera del traspaso, modelo de respaldo operativo, Chatwoot si se requiere.
+El detalle, los entregables y los criterios de aceptación están en [`PLAN.md`](./WTM-Docs/documentación/PLAN.md).
 
-**Diferido a propósito:** baja de clientes (BAJA), condición de carrera del traspaso, puente Telegram ↔ Evolution, Chatwoot (módulo listo, no desplegado), modelo de respaldo (implementado, apagado) y app de administración.
+- [ ] **Fase 0:** esqueleto ejecutable (`shared`, configuración, DB, migraciones, `/health`, worker).
+- [ ] **Fase 1:** tenancy y catálogo (plan `base`, configuración efectiva, servicios y horarios).
+- [ ] **Fase 2:** booking (huecos, holds, citas, cancelación y reagendamiento).
+- [ ] **Fase 3:** conversaciones e integraciones (webhook, pipeline, LLM, canal falso y Evolution).
+- [ ] **Fase 4:** audio, traspaso y medición.
+- [ ] **Fase 5:** hardening (recuperación, respaldos, alertas, aislamiento).
+- [ ] **Fase 6:** staging y producción con negocios reales.
+
+**Diferido a propósito:** planes de pago y facturación, panel web, API oficial/coexistencia, baja de clientes (BAJA), Chatwoot, puente Telegram ↔ Evolution y modelo de respaldo operativo. El esquema y los puertos quedan preparados para incorporarlos.
 
 ## Contribuir
 

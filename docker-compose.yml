@@ -1,38 +1,226 @@
+# Prefijo utilizado por Docker Compose para nombrar contenedores, redes y volúmenes
+# de este proyecto. Por ejemplo: pry-whaturnmaker-postgres-1.
 name: pry-whaturnmaker
 
+# Los servicios compartiran una red interna creada automáticamente por Compose.
+# Entre contenedores, se pueden contactar usando el nombre del servicio.
 services:
   postgres:
+    # Imagen oficial de PostgreSQL; "16" selecciona la versión principal.
     image: postgres:16
     environment:
+      # El valor entre ${} se lee del archivo .env. Si POSTGRES_USER no existe,
+      # se usa "postgres" como valor predeterminado.
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      # Contraseña obligatoria del superusuario de PostgreSQL.
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # Estas contraseñas las utiliza el script de inicialización para crear
+      # los usuarios de las bases de datos app y evolution.
       APP_DB_PASSWORD: ${APP_DB_PASSWORD}
       EVOLUTION_DB_PASSWORD: ${EVOLUTION_DB_PASSWORD}
     volumes:
+      # Volumen persistente: conserva las bases de datos aunque reinicies Docker.
       - pg_data:/var/lib/postgresql/data
-      - ./initdb:/docker-entrypoint-initdb.d:ro
+      # Scripts montados como solo lectura que PostgreSQL ejecuta al inicializarse.
+      - ./WTM-DB:/docker-entrypoint-initdb.d:ro
     healthcheck:
+      # Comprueba que PostgreSQL acepta conexiones con el usuario indicado.
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
       interval: 10s
       retries: 5
+    # Reinicia el contenedor tras una caída, excepto si fue detenido manualmente.
     restart: unless-stopped
 
   redis-evolution:
+    # Redis separado, usado por Evolution API como caché de sesiones y datos.
     image: redis:7-alpine
+    # Sin comando personalizado: usa la configuración predeterminada de la imagen.
     restart: unless-stopped
 
   redis-queue:
+    # Redis usado por la cola de trabajos ARQ del backend.
     image: redis:7-alpine
+    # Activa persistencia AOF y evita expulsar trabajos cuando Redis se queda sin RAM.
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     volumes:
+      # Conserva los datos de la cola en disco.
       - redis_queue_data:/data
     healthcheck:
+      # Redis responde PONG si está disponible para procesar comandos.
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       retries: 5
     restart: unless-stopped
 
+  evolution-api:
+    # Servicio que administra las sesiones de WhatsApp y recibe mensajes vía QR.
+    image: evoapicloud/evolution-api:v2.3.7
+    environment:
+      # --- Servidor ---
+      # Evolution escucha HTTP dentro de la red de Docker en el puerto 8080.
+      SERVER_TYPE: http
+      SERVER_PORT: 8080
+      # URL pública de Evolution; debe cambiarse por el dominio real en producción.
+      SERVER_URL: https://evolution.tudominio.com   
+      # Origen permitido para peticiones desde el navegador.
+      CORS_ORIGIN: https://tuapp.tudominio.com      
+      CORS_METHODS: GET,POST,PUT,DELETE
+      CORS_CREDENTIALS: "true"
+
+      # --- Autenticación ---
+      # Clave compartida necesaria para autenticar llamadas a la API de Evolution.
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY}
+      # Oculta instancias al consultar datos sensibles desde ciertos endpoints.
+      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "false"
+
+      # --- Base de datos ---
+      # Guarda instancias y datos de Evolution en PostgreSQL.
+      DATABASE_ENABLED: "true"
+      DATABASE_PROVIDER: postgresql
+      # URI interna: "evolution" es el usuario, "postgres" es el nombre del servicio,
+      # 5432 es el puerto dentro de la red Docker y "evolution" es la base de datos.
+      DATABASE_CONNECTION_URI: postgresql://evolution:${EVOLUTION_DB_PASSWORD}@postgres:5432/evolution?schema=public
+      DATABASE_CONNECTION_CLIENT_NAME: evolution
+      # Controles sobre qué datos de WhatsApp persiste Evolution.
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "true"
+      DATABASE_SAVE_MESSAGE_UPDATE: "true"
+      DATABASE_SAVE_DATA_CONTACTS: "true"
+      DATABASE_SAVE_DATA_CHATS: "true"
+      DATABASE_SAVE_DATA_LABELS: "true"
+      DATABASE_SAVE_DATA_HISTORIC: "false"
+
+      # --- Redis ---
+      # Usa el Redis dedicado evolution-api como caché distribuida.
+      CACHE_REDIS_ENABLED: "true"
+      CACHE_REDIS_URI: redis://redis-evolution:6379/6
+      CACHE_REDIS_PREFIX_KEY: evolution
+      CACHE_REDIS_SAVE_INSTANCES: "false"
+      # Desactiva la caché local del proceso; una sola caché Redis es la fuente compartida.
+      CACHE_LOCAL_ENABLED: "false"
+
+      # --- Sesión WhatsApp ---
+      # Etiqueta que Evolution muestra al vincular o identificar el cliente.
+      CONFIG_SESSION_PHONE_CLIENT: WTM
+      CONFIG_SESSION_PHONE_NAME: Chrome
+      # Máximo de intentos permitidos para generar un código QR antes de solicitar otro.
+      QRCODE_LIMIT: "30"
+
+      # --- Ciclo de vida de instancias ---
+      # Impide borrar instancias permanentemente por una configuración automática.
+      DEL_INSTANCE: "false"                      
+      # Permite borrar instancias temporales que ya no sean necesarias.
+      DEL_TEMP_INSTANCES: "true"
+      
+      # --- Webhooks ---
+      # No configura un webhook global de Evolution en este Compose.
+      WEBHOOK_GLOBAL_ENABLED: "false"
+      # Envía el contenido multimedia como referencia en lugar de Base64.
+      WEBHOOK_BASE64: "false"            
+      
+      # --- Logs / otros ---
+      # Niveles de log activos y formato sin colores.
+      LOG_LEVEL: ERROR,WARN,INFO
+      LOG_COLOR: "false"
+      # Solo registra errores provenientes de la librería interna de WhatsApp.
+      LOG_BAILEYS: error
+      # Desactiva telemetría y WebSocket no utilizados por esta instalación.
+      TELEMETRY_ENABLED: "false"
+      WEBSOCKET_ENABLED: "false"     
+
+    volumes:
+        # Conserva las sesiones/instancias de Evolution aunque se recree el contenedor.
+        - evolution_instances:/evolution/instances
+    depends_on:
+      # Evolution inicia después de que PostgreSQL esté saludable.
+      postgres:
+        condition: service_healthy
+      # También espera a que Redis haya sido creado e iniciado.
+      redis-evolution:
+        condition: service_started
+    healthcheck:
+      # Solicita la raíz de Evolution desde dentro del propio contenedor.
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/ >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      # Da 40 segundos para que Evolution termine de arrancar antes de contar fallos.
+      start_period: 40s
+    restart: unless-stopped
+
+  backend:
+    # Construye la imagen desde el Dockerfile ubicado dentro de WTM-Back.
+    build: ./WTM-Back
+    # Inicia FastAPI con Uvicorn y permite recibir conexiones en el puerto interno 3000.
+    command: uvicorn src.main:app --host 0.0.0.0 --port 3000
+    # Carga todas las variables de configuración desde el archivo local .env.
+    env_file: .env
+    environment:
+      # Sobrescribe nombres de servicios internos: el backend llega a PostgreSQL y Redis
+      # usando sus nombres Docker, no "localhost".
+      POSTGRES_HOST: postgres
+      REDIS_QUEUE_URL: redis://redis-queue:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis-queue:
+        condition: service_healthy
+    healthcheck:
+      # Comprueba el endpoint de salud usando solo módulos presentes en la imagen.
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:3000/health')\""]
+      interval: 30s
+      retries: 3
+    restart: unless-stopped
+
+  worker:
+    # El worker usa la misma imagen y código fuente que el backend.
+    build: ./WTM-Back
+    # Ejecuta el procesador ARQ definido en src/workers/settings.py.
+    command: arq src.workers.settings.WorkerSettings
+    env_file: .env
+    environment:
+      # Las mismas conexiones internas permiten al worker compartir BD y cola.
+      POSTGRES_HOST: postgres
+      REDIS_QUEUE_URL: redis://redis-queue:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis-queue:
+        condition: service_healthy
+    restart: unless-stopped
+
+  caddy:
+    # Caddy actúa como proxy inverso y administra HTTPS en producción.
+    image: caddy:2
+    # El perfil evita que Caddy se levante en desarrollo al ejecutar "docker compose up".
+    profiles: ["production"]
+    ports:
+      # Publica HTTP y HTTPS en el VPS o máquina que ejecuta Docker.
+      - "80:80"
+      - "443:443"
+    environment:
+      # Variables usadas por el Caddyfile para configurar los dominios.
+      DOMAIN_API: ${DOMAIN_API}
+      DOMAIN_EVO: ${DOMAIN_EVO}
+    volumes:
+      # Configuración montada como solo lectura.
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Datos persistentes de Caddy: certificados, configuraciones y caché interna.
+      - caddy_data:/data
+    depends_on:
+      # Caddy no inicia hasta haber creado ambos destinos del proxy.
+      - backend
+      - evolution-api
+    restart: unless-stopped
+
+# Los volúmenes nombrados viven fuera del ciclo de vida normal de los contenedores.
+# Compose los conserva al recrear servicios y los elimina solo con "down -v".
 volumes:
+  # Base de datos de PostgreSQL.
   pg_data: {}
+  # Datos persistentes de la cola Redis.
   redis_queue_data: {}
+  # Sesiones e instancias persistentes de Evolution API.
+  evolution_instances: {}
+  # Certificados y estado persistente de Caddy.
   caddy_data: {}
